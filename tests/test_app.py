@@ -1,4 +1,4 @@
-"""Exercise the actual dashboard and its engine through Streamlit's test runner."""
+"""Exercise a complete Streamlit session with the card engine."""
 import unittest
 from pathlib import Path
 
@@ -6,26 +6,53 @@ from streamlit.testing.v1 import AppTest
 
 
 class DashboardTests(unittest.TestCase):
-    def test_render_changed_inputs_and_unplayable_bankroll(self):
-        app_path = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_path), default_timeout=60).run()
+    def test_render_validation_timing_and_exports(self):
+        path = Path(__file__).resolve().parents[1] / "app.py"
+        app = AppTest.from_file(str(path), default_timeout=90).run()
         self.assertFalse(app.exception)
-        self.assertEqual(len(app.metric), 10)
-
-        app.number_input[1].set_value(24.99).run()
+        p, result = app.session_state["completed"]
+        self.assertEqual(p.max_hands, 320)
+        self.assertEqual(p.sims, 1000)
+        self.assertTrue(0 < result.ruined.sum() < p.sims)
+        self.assertEqual([t.label for t in app.tabs], ["Survival", "Bankroll", "Round stats"])
+        app.radio[0].set_value(0).run()
+        self.assertFalse(app.exception)
+        app.number_input(key="cash").set_value(18.75).run()
         self.assertTrue(any("Inputs changed" in item.value for item in app.info))
-        app.button[0].click().run()
+        self.assertEqual(app.session_state["completed"][0].bankroll, 500)
+        app.button(key="run").click().run()
         self.assertFalse(app.exception)
-        result = app.session_state["result"]
+        p, result = app.session_state["completed"]
         self.assertEqual(result.hands_played_total, 0)
-        self.assertTrue((result.sample_paths == 24.99).all())
-        self.assertEqual(app.metric[0].value, "100.0%")
-        self.assertEqual(app.metric[5].value, "N/A")
-
-        app.number_input[0].set_value(25.01).run()
-        app.button[0].click().run()
-        self.assertFalse(app.exception)
+        self.assertTrue((result.sample_paths == 18.75).all())
+        self.assertEqual(result.ruined.sum(), p.sims)
+        app.number_input(key="stake").set_value(25.01).run()
         self.assertTrue(app.error)
+        self.assertEqual(app.session_state["completed"][0].bet, 25)
+        app.number_input(key="stake").set_value(37.50)
+        app.number_input(key="cash").set_value(750.)
+        app.number_input(key="pace").set_value(.54)
+        app.number_input(key="hours").set_value(2.25)
+        app.selectbox(key="trials").set_value(100)
+        app.button(key="run").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["completed"][0].max_hands, 250)
+        app.button(key="prepare").click().run()
+        self.assertFalse(app.exception)
+        self.assertTrue(app.session_state["book"].startswith(b"PK"))
+        app.number_input(key="hours").set_value(.25)
+        app.number_input(key="pace").set_value(15.)
+        app.button(key="run").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["completed"][1].ruined.sum(), 0)
+        self.assertNotIn("book", app.session_state)
+        app.number_input(key="pace").set_value(16.).run()
+        self.assertTrue(app.error)
+        app.number_input(key="pace").set_value(.1)
+        app.number_input(key="hours").set_value(48.)
+        app.selectbox(key="trials").set_value(10000).run()
+        self.assertTrue(app.error)
+        self.assertFalse(app.exception)
 
 
 if __name__ == "__main__":

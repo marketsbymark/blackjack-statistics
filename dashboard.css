@@ -1,0 +1,97 @@
+/* The native widgets and sidebar remain keyboard accessible. */
+:root {
+  --felt: #0c1719; --surface: #132326; --line: #2a4041;
+  --paper: #f4f4e9; --mist: #a2b9b8; --mint: #68dfbe;
+  --coral: #ffa487; --brass: #dfc48e;
+}
+[data-testid="stMainBlockContainer"], .main .block-container {
+  max-width: 1470px; padding: 4.2rem clamp(1rem,3.2vw,4.5rem) 3rem;
+}
+[data-testid="stSidebar"] { border-right: 1px solid var(--line); }
+[data-testid="stSidebarUserContent"] { padding-top: 3.8rem; }
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] { gap: .8rem; }
+[data-testid="stSidebar"] label p { font-size: .89rem; }
+[data-testid="stSidebar"] [data-baseweb="input"],
+[data-testid="stSidebar"] [data-baseweb="select"]>div {
+  background: #0c191c; border: 1px solid #314647; border-radius: 8px;
+}
+[data-testid="stSidebar"] button[kind="primary"] {
+  background: var(--mint); border-color: var(--mint); color: #082821;
+  border-radius: 8px; min-height: 44px;
+}
+[data-testid="stSidebar"] button[kind="primary"]:hover { background: #93edd4; }
+[data-testid="stSidebar"] button[kind="primary"] p { font-weight: 700; }
+.bj { font-variant-numeric: tabular-nums; color: var(--paper); line-height: 1.38; }
+.bj .kicker, .bj.kicker { font: 700 11px/1.45 -apple-system,BlinkMacSystemFont,Arial,sans-serif;
+  text-transform: uppercase; letter-spacing: .16em; color: var(--brass); }
+.bj.settings { font: 400 27px/1.25 Georgia,serif; padding-bottom: 6px; }
+.bj.settings span { color: var(--mint); padding-right: .35em; }
+.bj.hero { display: flex; justify-content: space-between; align-items: center;
+  position:relative; overflow:hidden; padding: 19px 30px 21px; min-height: 135px;
+  background: linear-gradient(112deg,#183c39,#113633 62%,#205349);
+  border: 1px solid #335852; border-radius: 15px; }
+.bj.hero .copy { position:relative; z-index:1; padding-right: 155px; }
+.bj.hero h1 { padding: 5px 0 8px; color: #fff9eb; font: 400 clamp(33px,3.15vw,52px)/1.06 Georgia,serif;
+  letter-spacing: -.04em; }
+.bj.hero .run { color:#c0d8d2; font-size: 15px; }
+.bj.hero .run b { padding:0 .34em; color:#83bba9; }
+.bj .cards { position:absolute; right: 43px; bottom: -19px; width:140px; height:140px; }
+.bj .cards:before, .bj .cards:after { content:""; position:absolute; left:43%; top:60%; transform:translate(-50%,-50%);
+  width: 265px; height: 265px; border:1px solid #d7e5c327; border-radius:50%; }
+.bj .cards:after { width: 278px; height: 278px; }
+.bj .card { position:absolute; top:10px; width:84px; height:120px; padding:6px 9px;
+  border-radius: 8px; background:#fff8e7; box-shadow: 0 5px 15px #001b1a66;
+  color:#163336; font: bold 23px/1 Georgia,serif; z-index:1; transform:rotate(-13deg); }
+.bj .card.red { top:22px; left:56px; transform:rotate(12deg); color:#bd493b; }
+.bj .card i { font:normal 19px/1 Georgia,serif; display:block; }
+.bj .card strong { display:block; text-align:center; font:normal 46px/.9 Georgia,serif; }
+.bj.kpis { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+.bj .stat, .bj.outcomes { background: var(--surface); border:1px solid var(--line); border-radius:12px; }
+.bj .stat { padding:16px 18px; }
+.bj .stat .label { font-size:14px; color:#c7d8d4; font-weight:550; }
+.bj .stat .num { font-size:clamp(24px,2.2vw,36px); line-height:1.3; letter-spacing:-.035em;
+  font-weight:600; margin: 4px 0; overflow-wrap:anywhere; }
+.bj .stat small,.bj small,.bj.note { font-size:13px; color: var(--mist); line-height:1.45; }
+.bj .gain { color:var(--mint); } .bj .loss { color:var(--coral); }
+.bj .gold { color:var(--brass); }
+.bj .section { font-size:20px; font-weight:600; margin-bottom:4px; letter-spacing:-.025em; }
+.bj .desc { color:var(--mist);font-size:14px; }
+.bj.outcomes { padding:20px 22px; }
+.bj .meter { display:flex; height:10px; border-radius:4px; overflow:hidden; margin:20px 0 10px; }
+.bj .row { display:flex; gap:8px; align-items:baseline; padding:10px 0; font-size:15px; border-bottom:1px solid var(--line); }
+.bj .row .kind { flex:1; } .bj .row .share { min-width:63px; text-align:right; font-weight:600; }
+.bj .dot { display:inline-block; margin-right:8px; width:9px; height:9px; border-radius:3px; }
+.bj .detail { margin-top:14px; color:#b5cbc7; font-size:14px; }
+.bj .tablebox { overflow:auto; max-height:430px; border:1px solid var(--line); border-radius:10px; }
+.bj table { border-spacing:0; border-collapse:separate; width:100%; font-size:14px; color:var(--paper); margin:0; }
+.bj table th, .bj table td { white-space:nowrap; padding:10px 14px; text-align:right; border:none;
+ border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums; }
+.bj table th { color:#b2cbca; font-weight:550; font-size:13px; position:sticky; top:0; background:#192c2f; z-index:2; }
+.bj table tr>*:first-child { text-align:left; }
+.bj table tbody tr:hover { background:#1a3134; }
+.bj table tfoot td { position:sticky; bottom:0; font-weight:650; background:#1a3031; border:none; }
+.bj .bar { background:linear-gradient(90deg,#6edbc222 var(--fill),transparent var(--fill)); }
+[data-testid="stTabs"] [role="tablist"] { gap: 1.6rem; }
+[data-testid="stTabs"] [role="tab"] p { font-weight:600; font-size:15px; }
+[data-testid="stTabs"] [role="tabpanel"] { padding-top: 1.1rem; }
+@media(max-width:1120px) {
+  .bj.kpis { grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }
+  .bj .stat { padding:12px 14px; }
+  .bj.hero .cards { right:10px; transform:scale(.8); transform-origin:bottom; }
+  .bj.hero .copy { padding-right:125px; }
+}
+@media(max-width:760px) {
+  [data-testid="stMainBlockContainer"],.main .block-container { padding:3.8rem 1rem 2rem; }
+  .bj.hero { padding:16px; min-height:unset; }
+  .bj.hero h1 { font-size:31px; }
+  .bj.hero .run { font-size:13px; }
+  .bj.hero .cards { display:none; }
+  .bj.hero .copy { padding:0; }
+  .bj .stat { padding:11px; }
+  .bj .stat .num { font-size:23px; }
+  .bj .stat .label { font-size:13px; }
+  .bj .stat small { font-size:12px; }
+  .bj table th,.bj table td { padding:9px 10px; }
+  [data-testid="stTabs"] [role="tablist"] { gap: .9rem; }
+  [data-testid="stTabs"] [role="tab"] p { font-size:14px; }
+}

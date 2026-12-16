@@ -9,7 +9,8 @@ venv/
 env/
 
 # Streamlit/local logs
-.streamlit/
+.streamlit/*
+!.streamlit/config.toml
 streamlit*.log
 
 # Local assistant/tool config

@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import datetime as _dt
 import math
+from array import array
 from dataclasses import dataclass
 from decimal import Decimal
 from numbers import Integral
+from typing import BinaryIO
 
 import numpy as np
 import pandas as pd
@@ -26,6 +28,26 @@ MAX_ROUND_NET_UNITS = MAX_SPLIT_HANDS * 2.0
 TABLE_MINIMUM = 25.0
 
 
+def complete_rounds(hours: float, minutes_per_round: float) -> int:
+    """Floor the decimal inputs once, without binary division at exact boundaries."""
+    if not math.isfinite(hours) or hours < 0:
+        raise ValueError("Session length must be finite and nonnegative.")
+    if not math.isfinite(minutes_per_round) or minutes_per_round <= 0:
+        raise ValueError("Minutes per round must be positive and finite.")
+    return int((Decimal(str(hours)) * 60) // Decimal(str(minutes_per_round)))
+
+
+def wilson_interval(count: int, n: int) -> tuple[float, float]:
+    """Two-sided 95% score interval for a proportion of independent sessions."""
+    if n <= 0 or not 0 <= count <= n:
+        raise ValueError("Expected a positive sample size and a valid event count.")
+    z = 1.959963984540054
+    p = count / n
+    center = (count + z*z/2) / (n + z*z)
+    half = z * math.sqrt(n*p*(1-p) + z*z/4) / (n + z*z)
+    return (0.0 if count == 0 else center-half, 1.0 if count == n else center+half)
+
+
 @dataclass
 class SimParams:
     bet: float
@@ -36,8 +58,28 @@ class SimParams:
     seed: int
     sims_per_batch: int = 2000
     n_trajectories: int = 50
+    session_hours: float | None = None
+
+    @property
+    def horizon_minutes(self) -> Decimal:
+        if self.session_hours is not None:
+            return Decimal(str(self.session_hours)) * 60
+        return Decimal(str(self.minutes_per_hand)) * int(self.max_hands)
+
+    def checkpoints(self, hours=(1, 2, 4, 8)):
+        """Only report clock times within the requested session, including partial rounds."""
+        for h in hours:
+            if Decimal(str(h)) * 60 <= self.horizon_minutes:
+                yield h, complete_rounds(h, self.minutes_per_hand)
+
 
     def validate(self) -> None:
+        if self.session_hours is not None:
+            expected = complete_rounds(self.session_hours, self.minutes_per_hand)
+            if expected < 1:
+                raise ValueError("Session too short for one round. Increase its length or reduce minutes per round.")
+            if self.max_hands != expected:
+                raise ValueError("Round limit does not match the requested session length.")
         for name in ("bet", "bankroll", "minutes_per_hand"):
             value = getattr(self, name)
             if not math.isfinite(value):
@@ -391,17 +433,16 @@ def simulate(params: SimParams) -> SimResult:
     ttl_hands = np.empty(params.sims, dtype=np.int64)
     ruined = np.empty(params.sims, dtype=bool)
     ending = np.empty(params.sims, dtype=np.float64)
-    round_units_all: list[float] = []
-
-    n_checkpoints = 50
-    survival_hands = np.unique(np.linspace(0, params.max_hands, n_checkpoints, dtype=np.int64))
-    n_checkpoints = len(survival_hands)
-    survival_hits = np.zeros(n_checkpoints, dtype=np.int64)
+    # Net outcomes are small half-integers, represented exactly in float32.
+    # Sum in float64. Avoid two Python lists of floats for multi-million-round runs.
+    round_units_all = array("f")
+    bet_cents = int(Decimal(str(params.bet)) * 100)
+    start_cents = int(Decimal(str(params.bankroll)) * 100)
 
     n_samples = min(params.n_trajectories, params.sims)
     sample_paths = np.empty((n_samples, params.max_hands + 1), dtype=np.float64)
 
-    exposures: list[float] = []
+    total_exposure = max_exposure = 0.0
     hands_played_total = 0
     splits_total = 0
     doubles_total = 0
@@ -421,8 +462,7 @@ def simulate(params: SimParams) -> SimResult:
         shoe = Shoe(rng)
         # Integer cents keep the $25 boundary exact; never round a balance up
         # to make it eligible and never reduce the flat bet to the balance.
-        bankroll_cents = int(Decimal(str(params.bankroll)) * 100)
-        bet_cents = int(Decimal(str(params.bet)) * 100)
+        bankroll_cents = start_cents
         bankroll = bankroll_cents / 100.0
         path = None
         if sim_idx < n_samples:
@@ -445,7 +485,8 @@ def simulate(params: SimParams) -> SimResult:
             bankroll = bankroll_cents / 100.0
 
             round_units_all.append(result.net_units)
-            exposures.append(result.exposure_units)
+            total_exposure += result.exposure_units
+            max_exposure = max(max_exposure, result.exposure_units)
             hands_played_total += 1
             splits_total += result.splits
             doubles_total += result.doubles
@@ -471,26 +512,21 @@ def simulate(params: SimParams) -> SimResult:
                     path[hand_idx + 1 :] = bankroll
                 break
 
-        if path is not None and not is_ruined:
-            filled_to = ttl
-            if filled_to < params.max_hands:
-                path[filled_to + 1 :] = bankroll
-
         ttl_hands[sim_idx] = ttl
         ruined[sim_idx] = is_ruined
         ending[sim_idx] = bankroll
-        survival_check = ttl if is_ruined else params.max_hands + 1
-        survival_hits += (survival_check > survival_hands).astype(np.int64)
 
-    round_units = np.array(round_units_all, dtype=np.float64)
-    exposure_arr = np.array(exposures, dtype=np.float64)
-    ev_units = float(round_units.mean()) if round_units.size else 0.0
-    sd_units = float(round_units.std(ddof=0)) if round_units.size else 0.0
-    avg_exposure = float(exposure_arr.mean()) if exposure_arr.size else 0.0
-    max_exposure = float(exposure_arr.max()) if exposure_arr.size else 0.0
+    # Count stops once, including those at round 0 and on the very last round.
+    survival_hands = np.arange(params.max_hands + 1, dtype=np.int64)
+    stops = np.bincount(ttl_hands[ruined], minlength=len(survival_hands))
+    survival_hits = params.sims - np.cumsum(stops)
+    round_units = np.frombuffer(round_units_all, dtype=np.float32)
+    ev_units = float(round_units.mean(dtype=np.float64)) if round_units.size else 0.0
+    sd_units = float(round_units.std(dtype=np.float64)) if round_units.size else 0.0
+    avg_exposure = total_exposure / hands_played_total if hands_played_total else 0.0
     denom = float(hands_played_total) if hands_played_total else 1.0
 
-    return SimResult(
+    result = SimResult(
         ttl_hands=ttl_hands,
         ruined=ruined,
         ending_bankroll=ending,
@@ -528,6 +564,74 @@ def simulate(params: SimParams) -> SimResult:
         push_rounds_total=push_rounds_total,
         player_bust_rounds_total=player_bust_rounds_total,
     )
+    check_results(params, result)
+    return result
+
+
+def check_results(params: SimParams, result: SimResult) -> None:
+    """Fail closed if dollars, rounds, stops or paths don't agree."""
+    cents = np.rint(result.ending_bankroll * 100).astype(np.int64)
+    start = int(Decimal(str(params.bankroll)) * 100)
+    bet = int(Decimal(str(params.bet)) * 100)
+    units2 = int(round(result.round_units.sum(dtype=np.float64) * 2))
+    if (cents.size != params.sims or np.any(cents < 0)
+            or int((cents - start).sum()) != units2 * (bet // 2)):
+        raise ArithmeticError("Ending balances do not reconcile to round settlements.")
+    if (result.hands_played_total != int(result.ttl_hands.sum())
+            or result.hands_played_total != result.round_units.size
+            or np.any(result.ttl_hands[~result.ruined] != params.max_hands)
+            or np.any(result.ttl_hands > params.max_hands)
+            or np.any(result.ttl_hands < 0)):
+        raise ArithmeticError("Round counts do not reconcile.")
+    if (not np.array_equal(result.ruined, cents < bet)
+            or np.any(np.diff(result.survival_prob) > 0)
+            or round(result.survival_prob[-1] * params.sims) != int((~result.ruined).sum())
+            or not np.array_equal(result.sample_paths[:, -1],
+                                  result.ending_bankroll[:len(result.sample_paths)])):
+        raise ArithmeticError("Stop counts, survival or sample paths do not reconcile.")
+
+
+def time_bucket(params: SimParams) -> int:
+    """Select a readable default spacing for the first-stop table."""
+    for minutes in (1, 5, 10, 15, 30, 60, 120, 240, 480, 720, 1440):
+        if params.horizon_minutes <= minutes * 8:
+            return minutes
+    return 2880
+
+
+def stop_timeline(params: SimParams, result: SimResult,
+                  interval_minutes: int | None = None) -> pd.DataFrame:
+    """First stop in (start, end], plus an explicit time-zero bucket.
+
+    Every percentage uses all simulations. None means every completed round.
+    Delay converting clock times to floats until exact boundaries are assigned.
+    """
+    pace = Decimal(str(params.minutes_per_hand))
+    horizon = params.horizon_minutes
+    if interval_minutes is None:
+        limits = np.arange(params.max_hands + 1)
+        ends = np.array([float(pace * int(k)) for k in limits])
+    else:
+        if not isinstance(interval_minutes, Integral) or interval_minutes <= 0:
+            raise ValueError("Interval must be a positive integer number of minutes.")
+        times = [Decimal(m) for m in range(0, int(math.ceil(horizon)), int(interval_minutes))]
+        times.append(horizon)
+        limits = np.array([int(t // pace) for t in times])
+        ends = np.array([float(t) for t in times])
+    counts = np.bincount(result.ttl_hands[result.ruined], minlength=params.max_hands + 1)
+    total = counts.cumsum()[limits]
+    new = np.diff(total, prepend=0)
+    if (int(new.sum()) != int(result.ruined.sum())
+            or not np.array_equal(params.sims - total,
+                                  np.rint(result.survival_prob[limits] * params.sims))):
+        raise ArithmeticError("First stops do not reconcile to ending balances and survival.")
+    return pd.DataFrame({
+        "through_minute": ends, "through_round": limits,
+        "new_stops": new, "new_share_all": new / params.sims,
+        "stopped_to_date": total,
+        "stopped_share_all": total / params.sims,
+        "still_funded": params.sims - total, "sessions": params.sims,
+    })
 
 
 def prompt_float(label: str, default: float) -> float:
@@ -559,13 +663,14 @@ def collect_inputs() -> SimParams:
         raise ValueError("session_hours must be finite and positive")
     if not math.isfinite(minutes_per_hand) or minutes_per_hand <= 0:
         raise ValueError("minutes_per_hand must be finite and positive")
-    max_hands = int((session_hours * 60.0) / minutes_per_hand)
+    max_hands = complete_rounds(session_hours, minutes_per_hand)
     params = SimParams(
         bet=bet,
         bankroll=bankroll,
         minutes_per_hand=minutes_per_hand,
         sims=sims,
         max_hands=max_hands,
+        session_hours=session_hours,
         seed=seed,
     )
     params.validate()
@@ -610,19 +715,22 @@ def print_terminal_report(params: SimParams, result: SimResult) -> None:
     print(" Engine statistics")
     print("-" * 60)
     print(f"  Rounds played       : {result.hands_played_total:,}")
-    print(f"  E[X] (units)        : {result.ev_units:+.5f}")
-    print(f"  SD[X] (units)       : {result.sd_units:.5f}")
-    print(f"  Observed loss/base bet: {-result.ev_units * 100:.3f}% (sample estimate)")
-    print(f"  Avg exposure        : {result.avg_exposure_units:.3f} units")
-    print(f"  Max exposure        : {result.max_exposure_units:.1f} units")
-    print(f"  Rounds with split   : {result.split_rate * 100:.2f}%")
-    print(f"  Rounds with double  : {result.double_rate * 100:.2f}%")
-    print(f"  Rounds with DAS     : {result.das_rate * 100:.2f}%")
-    print(f"  Split actions/round : {result.split_action_rate * 100:.2f}%")
-    print(f"  Double actions/round: {result.double_action_rate * 100:.2f}%")
-    print(f"  Multi-bet rounds    : {result.multi_bet_rate * 100:.2f}%")
-    print(f"  EV $ loss per hand  : ${dollar_loss_per_hand:,.4f}")
-    print(f"  EV $ loss per hour  : ${ev_dollar_loss_per_hour:,.2f}")
+    if not result.hands_played_total:
+        print("  No rounds played. Per-round and hourly estimates are unavailable.")
+    else:
+        print(f"  E[X] (units)        : {result.ev_units:+.5f}")
+        print(f"  SD[X] (units)       : {result.sd_units:.5f}")
+        print(f"  Observed loss/base bet: {-result.ev_units * 100:.3f}% (sample estimate)")
+        print(f"  Avg exposure        : {result.avg_exposure_units:.3f} units")
+        print(f"  Max exposure        : {result.max_exposure_units:.1f} units")
+        print(f"  Rounds with split   : {result.split_rate * 100:.2f}%")
+        print(f"  Rounds with double  : {result.double_rate * 100:.2f}%")
+        print(f"  Rounds with DAS     : {result.das_rate * 100:.2f}%")
+        print(f"  Split actions/round : {result.split_action_rate * 100:.2f}%")
+        print(f"  Double actions/round: {result.double_action_rate * 100:.2f}%")
+        print(f"  Multi-bet rounds    : {result.multi_bet_rate * 100:.2f}%")
+        print(f"  EV $ loss per hand  : ${dollar_loss_per_hand:,.4f}")
+        print(f"  EV $ loss per hour  : ${ev_dollar_loss_per_hour:,.2f}")
 
     print()
     print("-" * 60)
@@ -643,10 +751,7 @@ def print_terminal_report(params: SimParams, result: SimResult) -> None:
     print("-" * 60)
     print(" Ruin probability by play duration")
     print("-" * 60)
-    for hours in (1, 2, 4, 8):
-        hand_target = int(hours * hands_per_hour)
-        if hand_target <= 0 or hand_target > params.max_hands:
-            continue
+    for hours, hand_target in params.checkpoints():
         ruined_by = np.mean(result.ruined & (ttl_hands <= hand_target))
         print(
             f"  by {hours:>2}h ({hand_target:>6,} hands) : "
@@ -661,24 +766,32 @@ def print_terminal_report(params: SimParams, result: SimResult) -> None:
         print(f"  mean ending bankroll among survivors: ${float(np.mean(survivors)):,.2f}")
 
 
-def write_excel(params: SimParams, result: SimResult, path: str) -> None:
+def excel_path_count(result: SimResult) -> int:
+    return min(len(result.sample_paths), 250_000 // result.sample_paths.shape[1])
+
+
+def write_excel(params: SimParams, result: SimResult, path: str | BinaryIO) -> None:
     ttl_hands = result.ttl_hands
     ttl_minutes = ttl_hands * params.minutes_per_hand
     ttl_hours = ttl_minutes / 60.0
     hands_per_hour = 60.0 / params.minutes_per_hand
 
+    export_count = excel_path_count(result)
     inputs_df = pd.DataFrame(
         [
             ("Bet per hand ($)", params.bet),
             ("Table minimum ($)", TABLE_MINIMUM),
-            ("Stop rule", "Stop below the full flat bet; retain the unplayable balance"),
+            ("Gone broke", "Below the full bet, including zero. Keep any remaining cash."),
             ("Starting bankroll ($)", params.bankroll),
             ("Minutes per hand", params.minutes_per_hand),
             ("Hands per hour", hands_per_hour),
             ("Simulations", params.sims),
+            ("Session length (minutes)", float(params.horizon_minutes)),
             ("Max hands per simulation", params.max_hands),
             ("Random seed", params.seed),
             ("Rule set", RULE_SET),
+            ("Timing", "First stop only. Start separate, then (start, end]. Shares use all sessions."),
+            ("Sample paths exported", export_count),
             ("Generated (UTC)", _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")),
         ],
         columns=["Parameter", "Value"],
@@ -689,7 +802,7 @@ def write_excel(params: SimParams, result: SimResult, path: str) -> None:
             ("Rounds played", result.hands_played_total),
             ("E[X] (units)", result.ev_units),
             ("SD[X] (units)", result.sd_units),
-            ("Observed loss / base bet (sample estimate)", -result.ev_units),
+            ("Observed net / base bet (sample estimate)", result.ev_units),
             ("Average exposure (units)", result.avg_exposure_units),
             ("Max exposure (units)", result.max_exposure_units),
             ("Rounds with split", result.split_rate),
@@ -713,6 +826,10 @@ def write_excel(params: SimParams, result: SimResult, path: str) -> None:
         columns=["Metric", "Value"],
     )
 
+    if not result.hands_played_total:
+        # No denominator exists. Totals remain zero, rates and averages are undefined.
+        engine_df.loc[1:16, "Value"] = np.nan
+
     def stats_block(arr: np.ndarray) -> dict:
         return {
             "mean": float(np.mean(arr)),
@@ -731,7 +848,7 @@ def write_excel(params: SimParams, result: SimResult, path: str) -> None:
         summary_rows.append((f"Session-capped play duration {key} (rounds)", s_hands[key]))
         summary_rows.append((f"Session-capped play duration {key} (minutes)", s_min[key]))
         summary_rows.append((f"Session-capped play duration {key} (hours)", s_hr[key]))
-    summary_rows.append(("Ruin rate", float(result.ruined.mean())))
+    summary_rows.append(("Gone broke / all sessions", float(result.ruined.mean())))
     summary_rows.append(("Mean ending bankroll (all simulations)", float(np.mean(result.ending_bankroll))))
     summary_rows.append(
         (
@@ -746,27 +863,31 @@ def write_excel(params: SimParams, result: SimResult, path: str) -> None:
             float(np.mean(survivors)) if survivors.size else float("nan"),
         )
     )
-    summary_rows.append(("EV $ loss per hour", -result.ev_units * params.bet * hands_per_hour))
-    for hours in (1, 2, 4, 8):
-        hand_target = int(hours * hands_per_hour)
-        if hand_target <= 0 or hand_target > params.max_hands:
-            continue
+    low, high = wilson_interval(int(result.ruined.sum()), params.sims)
+    summary_rows.extend([
+        ("Median ending bankroll", float(np.median(result.ending_bankroll))),
+        ("Finished ahead", float(np.mean(result.ending_bankroll > params.bankroll))),
+        ("Gone broke lower 95% Wilson", low if result.hands_played_total else None),
+        ("Gone broke upper 95% Wilson", high if result.hands_played_total else None),
+        ("Observed net per active hour ($)", result.ev_units * params.bet * hands_per_hour
+         if result.hands_played_total else None),
+    ])
+    for hours, hand_target in params.checkpoints():
         ruined_by = float(np.mean(result.ruined & (ttl_hands <= hand_target)))
         summary_rows.append((f"P(ruin) by {hours}h", ruined_by))
-    summary_df = pd.DataFrame(summary_rows, columns=["Metric", "Value"])
 
-    max_minutes = float(ttl_minutes.max())
-    n_bins = 60
-    bin_edges = np.linspace(0, max(max_minutes, params.minutes_per_hand), n_bins + 1)
-    counts, _ = np.histogram(ttl_minutes[result.ruined], bins=bin_edges)
-    ttl_dist_df = pd.DataFrame(
-        {
-            "bin_low_minutes": bin_edges[:-1],
-            "bin_high_minutes": bin_edges[1:],
-            "count": counts,
-            "probability": counts / params.sims,
-        }
-    )
+    # Keep the historical histogram tab with the same right-inclusive convention
+    # as the dashboard. Use whole-round edges, never rounded floating bins.
+    by_round = stop_timeline(params, result)
+    edges = np.unique(np.arange(61, dtype=np.int64) * params.max_hands // 60)
+    ends = by_round.through_minute.to_numpy()[edges]
+    counts = np.diff(by_round.stopped_to_date.to_numpy()[edges], prepend=0)
+    ttl_dist_df = pd.DataFrame({
+        "bin_low_minutes": np.insert(ends[:-1], 0, 0.),
+        "bin_high_minutes": ends,
+        "count": counts,
+        "probability": counts / params.sims,
+    })
 
     survival_df = pd.DataFrame(
         {
@@ -777,10 +898,17 @@ def write_excel(params: SimParams, result: SimResult, path: str) -> None:
     )
 
     trajectory_columns = {"hand_index": np.arange(result.sample_paths.shape[1])}
-    for i in range(result.sample_paths.shape[0]):
+    # openpyxl stores cells in memory. Bound only the optional path columns.
+    for i in range(export_count):
         trajectory_columns[f"sim_{i + 1}"] = result.sample_paths[i]
     trajectories_df = pd.DataFrame(trajectory_columns)
 
+    summary_rows_extra = [
+        ("Gone broke (count below the full flat bet)", int(result.ruined.sum())),
+        ("Median minutes to first stop (broke sessions only)",
+         float(np.median(ttl_minutes[result.ruined])) if result.ruined.any() else None),
+    ]
+    summary_df = pd.DataFrame(summary_rows + summary_rows_extra, columns=["Metric", "Value"])
     with pd.ExcelWriter(path, engine="openpyxl") as writer:
         inputs_df.to_excel(writer, sheet_name="Inputs", index=False)
         engine_df.to_excel(writer, sheet_name="Engine_Stats", index=False)
@@ -788,6 +916,38 @@ def write_excel(params: SimParams, result: SimResult, path: str) -> None:
         ttl_dist_df.to_excel(writer, sheet_name="TTL_Distribution", index=False)
         survival_df.to_excel(writer, sheet_name="Survival_Curve", index=False)
         trajectories_df.to_excel(writer, sheet_name="Sample_Trajectories", index=False)
+        session_frame(params, result).to_excel(writer, sheet_name="Sessions", index=False)
+        stop_timeline(params, result, time_bucket(params)).to_excel(
+            writer, sheet_name="Stop_Timeline", index=False)
+        by_round.to_excel(writer, sheet_name="Stops_by_Round", index=False)
+        for sheet in writer.sheets.values():
+            sheet.freeze_panes = "B2"
+            sheet.auto_filter.ref = sheet.dimensions
+            for cell in sheet[1]:
+                width = max(16, len(str(cell.value)) + 4)
+                if sheet.title in {"Inputs", "Summary", "Engine_Stats"}:
+                    width = 50 if cell.column == 1 else (90 if sheet.title == "Inputs" else 24)
+                sheet.column_dimensions[cell.column_letter].width = width
+                if "share_all" in str(cell.value) or str(cell.value).startswith("P(") or cell.value == "probability":
+                    for row in sheet.iter_rows(min_row=2, min_col=cell.column, max_col=cell.column):
+                        row[0].number_format = "0.00%"
+
+
+def session_frame(params: SimParams, result: SimResult) -> pd.DataFrame:
+    """One auditable row per session, including stopped sessions."""
+    return pd.DataFrame({
+        "session": np.arange(1, params.sims + 1),
+        "rounds": result.ttl_hands,
+        "minutes_played": np.round(result.ttl_hands * params.minutes_per_hand, 8),
+        "gone_broke": result.ruined,
+        "first_stop_round": pd.array(np.where(result.ruined, result.ttl_hands, np.nan), dtype="Int64"),
+        "first_stop_minutes": np.where(result.ruined, np.round(result.ttl_hands * params.minutes_per_hand, 8), np.nan),
+        "starting_cash": params.bankroll,
+        "flat_bet": params.bet,
+        "ending_cash": result.ending_bankroll,
+        "net": (result.ending_bankroll - params.bankroll).round(2),
+        "seed": params.seed,
+    })
 
 
 def main() -> None:
