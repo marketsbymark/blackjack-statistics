@@ -1,5 +1,6 @@
 """Streamlit interface for the card-level simulator. Only completed runs feed the report."""
 from inspect import signature
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
@@ -8,7 +9,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from bankroll_sim import (
-    SimParams, TABLE_MINIMUM, complete_rounds, excel_path_count, session_frame, simulate,
+    SimParams, DEFAULT_TABLE_MINIMUM, complete_rounds, excel_path_count, session_frame, simulate,
     stop_timeline, time_bucket, wilson_interval, write_excel,
 )
 
@@ -16,7 +17,8 @@ st.set_page_config(page_title="Blackjack bankroll simulator", page_icon="♠️"
                    layout="wide", initial_sidebar_state="auto")
 MINT, CORAL, GOLD, GRAY = "#68dfbe", "#ffa487", "#dfc48e", "#98b1b3"
 MAX_ROUNDS = 5_000_000
-DEFAULT = SimParams(25., 500., .75, 1000, 320, 20260424, n_trajectories=50, session_hours=4.)
+MAX_PATHS = 1000
+DEFAULT = SimParams(DEFAULT_TABLE_MINIMUM, 500., .75, 1000, 320, 20260424, n_trajectories=MAX_PATHS, session_hours=4.)
 
 
 def stretch(widget):
@@ -91,35 +93,36 @@ def plot(fig, height=285):
 
 
 @st.cache_data(show_spinner=False, max_entries=1)
-def example():
+def example(params):
     # Only the public default is shared. Custom runs live only in this session.
-    return simulate(DEFAULT)
+    return simulate(params)
 
 
 with st.sidebar:
     html('<div class="bj settings"><span>♠</span>Table settings</div>')
     bankroll = st.number_input("Starting bankroll ($)", 0., 10_000_000., 500., 50., key="cash")
-    bet = st.number_input("Flat bet per round ($)", TABLE_MINIMUM, 1_000_000., 25., 5., key="stake",
-                          help="Minimum $25. Use even cents so a 3:2 blackjack pays exact cents.")
+    bet = st.number_input("Table minimum ($)", .02, 1_000_000., DEFAULT_TABLE_MINIMUM, 5., key="unit",
+                          help="One table minimum opens each round. Use even cents so 3:2 pays exact cents.")
     hours = st.number_input("Session length (hours)", .25, 48., 4., .25, key="hours")
     pace = st.number_input("Minutes per round", .10, 60., .75, .05, key="pace",
                            help="One round includes all hands from splits. 0.75 minutes = 45 seconds.")
     sims = st.selectbox("Simulated sessions", [100, 500, 1000, 5000, 10000], index=2,
                         format_func=lambda value: f"{value:,}", key="trials")
-    with st.expander("Seed and sample paths"):
-        seed = st.number_input("Random seed", 0, 2**32-1, 20260424, key="rng")
-        paths = st.slider("Paths to display", 10, 100, 50, 10, key="paths")
+    path_slot = st.empty()
+    with st.expander("Random seed"):
+        seed = st.number_input("Seed", 0, 2**32-1, 20260424, key="rng")
     # Suppress binary noise from step buttons without accepting a partial cent.
     pace, hours = round(pace, 10), round(hours, 10)
     rounds = complete_rounds(hours, pace)
     pending = SimParams(round(bet, 10), round(bankroll, 10), pace, sims, rounds, seed,
-                        n_trajectories=paths, session_hours=hours)
-    html(f'<div class="bj note">{rounds:,} rounds per session &nbsp;·&nbsp; {60/pace:,.1f} per hour</div>')
+                        n_trajectories=MAX_PATHS, session_hours=hours)
+    units = round(bankroll*100) // max(1, round(bet*100))
+    html(f'<div class="bj note">{units:,} full starting bets &nbsp;·&nbsp; {rounds:,} rounds max</div>')
     run = st.button("Run simulation", key="run", type="primary", **stretch(st.button))
     if bankroll < bet:
         st.info("With these settings, all sessions start broke and retain their cash.")
     html('<div class="bj note">Six decks · Blackjack pays 3:2<br>Dealer hits soft 17 · Double after split'
-         '<br>$25 table minimum · No surrender</div>')
+         '<br>One unit per round · No surrender</div>')
 
 
 def validate_run(p):
@@ -135,7 +138,7 @@ try:
     validate_run(pending)
     if run or "completed" not in state:
         with st.spinner("Dealing cards and checking balances…"):
-            result = example() if pending == DEFAULT else simulate(pending)
+            result = example(pending) if pending == DEFAULT else simulate(pending)
         state.completed = (pending, result)
         state.pop("book", None)
 except (ValueError, ArithmeticError) as exc:
@@ -143,7 +146,15 @@ except (ValueError, ArithmeticError) as exc:
     st.error(error)
 if "completed" not in state:
     st.stop()
-p, r = state.completed
+p, full = state.completed
+# Changing the view selects a prefix of the completed run, with no new card draws.
+limit = len(full.sample_paths)
+paths = path_slot.slider("Sample paths to display", 10, limit, min(200, limit), 10,
+                         key=f"display_paths_{limit}",
+                         help="Updates the Bankroll chart immediately, up to 1,000 paths or the number of sessions.")
+r = replace(full, sample_paths=full.sample_paths[:paths])
+if state.get("book_paths") != paths:
+    state.pop("book", None)
 if pending != p or error:
     st.info("Inputs changed. Results and downloads still reflect the last completed run.")
 
@@ -161,14 +172,14 @@ stop_minutes = r.ttl_hands[r.ruined] * p.minutes_per_hand
 horizon = float(p.horizon_minutes)
 share = broke / n
 lo, hi = wilson_interval(broke, n)
-stake = dollars(p.bet)
+stake = dollars(p.table_minimum)
 amount = dollars(p.bankroll)
 median_stop = clock(float(np.median(stop_minutes))) if broke else "—"
 period = f"{p.session_hours:g} hour" + ("" if p.session_hours == 1 else "s")
 
 html(f"""<div class="bj hero"><div class="copy"><div class="kicker">Monte Carlo simulator</div>
 <h1>Blackjack bankroll</h1><div class="run">{n:,} sessions <b>·</b> {amount} start <b>·</b>
-{stake} flat bet <b>·</b> {period} <b>·</b> {p.max_hands:,} rounds max</div></div>
+{stake} table minimum <b>·</b> {period} <b>·</b> {p.max_hands:,} rounds max</div></div>
 <div class="cards" aria-hidden="true"><div class="card">A<i>♠</i><strong>♠</strong></div>
 <div class="card red">K<i>♦</i><strong>♦</strong></div></div></div>""")
 
@@ -186,7 +197,7 @@ overview, outcomes, details = st.tabs(["Survival", "Bankroll", "Round stats"])
 with overview:
     left, right = st.columns([1.9, 1], gap="medium")
     with left:
-        title("Bankroll survival", f"Share still able to bet {stake}. Falling below {stake} counts as gone broke.")
+        title("Bankroll survival", f"Share able to open another round at the {stake} table minimum.")
         elapsed = np.round(r.survival_hands * p.minutes_per_hand, 8)
         # Extend the final step across unused time, never past the requested end.
         xs = np.append(elapsed, horizon) if elapsed[-1] < horizon else elapsed
@@ -208,7 +219,7 @@ with overview:
                            bgcolor="#17443e", borderpad=5, font=dict(color=MINT, size=14), showarrow=False)
         plot(fig, 264)
         ci = (f"95% confidence interval for going broke: {lo:.2%}–{hi:.2%}."
-              if r.hands_played_total else "Starting cash was below the flat bet. No cards were dealt.")
+              if r.hands_played_total else "Starting cash was below the table minimum. No cards were dealt.")
         html(f'<div class="bj note">Elapsed time in hours and minutes. {ci}</div>')
     with right:
         groups = [("Gone broke", broke, CORAL), ("Behind, still funded", behind, GOLD),
@@ -221,11 +232,11 @@ with overview:
         )
         html(f'<div class="bj outcomes"><div class="section">Session outcomes</div>'
              f'<small>{n:,} sessions at the end of {period}</small><div class="meter">{bars}</div>{lines}'
-             f'<div class="detail"><b class="gain">{funded:,} of {n:,}</b> could still cover the full {stake} bet.</div></div>')
+             f'<div class="detail"><b class="gain">{funded:,} of {n:,}</b> could still cover the {stake} minimum.</div></div>')
 
     st.divider()
     title("When did sessions go broke?",
-          f"Each session counts once, at its first balance below {stake}. "
+          f"Each session counts once, when its balance first falls below the {stake} table minimum. "
           f"All percentages use {n:,} sessions, including those that never went broke.")
     if broke:
         auto = time_bucket(p)
@@ -282,6 +293,29 @@ with overview:
                            f"blackjack_timing_{p.seed}.csv", "text/csv")
 
 with outcomes:
+    title(f"Sample bankroll paths · {paths:,}", f"First {paths:,} of {n:,} sessions. The gold line is their median. "
+          f"Balances stay flat after a stop. The dashed line marks the {stake} minimum.")
+    paths_fig = go.Figure()
+    point_budget = min(1200, 350_000 // paths)
+    step = max(1, int(np.ceil(p.max_hands / point_budget)))
+    shown = np.unique(np.append(np.arange(0, p.max_hands+1, step), p.max_hands))
+    opacity = min(.38, .24 * (50 / paths)**.65)
+    # Bounded trace count. NaN separates paths without a spurious connecting line.
+    for group in np.array_split(r.sample_paths, min(paths, 100)):
+        y = np.pad(group[:, shown], ((0, 0), (0, 1)), constant_values=np.nan)
+        x = np.tile(np.append(shown, np.nan), len(group))
+        paths_fig.add_trace(go.Scatter(x=x, y=y.ravel(), mode="lines", hoverinfo="skip",
+                                       line=dict(width=1, color=f"rgba(104,223,190,{opacity:.3f})")))
+    paths_fig.add_trace(go.Scatter(x=shown, y=np.median(r.sample_paths[:, shown], axis=0),
+                                   line=dict(width=2.5, color=GOLD), mode="lines",
+                                   hovertemplate="Round %{x}<br>Sample median $%{y:,.2f}<extra></extra>"))
+    paths_fig.add_hline(y=p.table_minimum, line_dash="dash", line_color=CORAL)
+    paths_fig.update_xaxes(title_text="Round")
+    paths_fig.update_yaxes(rangemode="tozero", tickprefix="$", tickformat=",.0f")
+    plot(paths_fig, 340)
+    if step > 1:
+        st.caption(f"Showing every {step} rounds plus the end. Stop counts use every round.")
+
     q10, q25, q75, q90 = np.percentile(cash, [10, 25, 75, 90])
     cards([(f"{i}th percentile", money(v), "Ending balance", "")
            for i, v in ((10, q10), (25, q25), (75, q75), (90, q90))])
@@ -298,23 +332,6 @@ with outcomes:
     else:
         html(f'<div class="bj note">Every session ended at {money(mean_cash)}.</div>')
 
-    title("Sample bankroll paths", f"First {len(r.sample_paths)} sessions. The gold line is their median. "
-          f"Balances stay flat after a stop. The dashed line marks the {stake} bet.")
-    paths_fig = go.Figure()
-    step = max(1, int(np.ceil(p.max_hands / 1200)))
-    shown = np.unique(np.append(np.arange(0, p.max_hands+1, step), p.max_hands))
-    for path in r.sample_paths:
-        paths_fig.add_trace(go.Scatter(x=shown, y=path[shown], mode="lines", hoverinfo="skip",
-                                       line=dict(width=1, color="rgba(104,223,190,.24)")))
-    paths_fig.add_trace(go.Scatter(x=shown, y=np.median(r.sample_paths[:, shown], axis=0),
-                                   line=dict(width=2.5, color=GOLD), mode="lines",
-                                   hovertemplate="Round %{x}<br>Sample median $%{y:,.2f}<extra></extra>"))
-    paths_fig.add_hline(y=p.bet, line_dash="dash", line_color=CORAL)
-    paths_fig.update_xaxes(title_text="Round")
-    paths_fig.update_yaxes(rangemode="tozero", tickprefix="$", tickformat=",.0f")
-    plot(paths_fig, 340)
-    if step > 1:
-        st.caption(f"Showing every {step} rounds plus the end. Stop counts use every round.")
     conditional = money(float(cash[~r.ruined].mean())) if funded else "N/A"
     html(f'<div class="bj note">Mean ending balance of funded sessions only: {conditional}. '
          f'The dashboard mean of {money(mean_cash)} includes all sessions.</div>')
@@ -357,9 +374,12 @@ with st.expander("Rules and calculation notes"):
              "and hits soft 17. A natural pays 3:2. Splitting is allowed up to four hands with doubles "
              "after splitting. Split aces get one card each, cannot be split again and pay even money on 21. "
              "There is no surrender, insurance or counting.")
-    html(f'<div class="bj">A session goes broke at the first balance below <b>{stake}</b>, even at the start '
+    html(f'<div class="bj">Each round opens with one table minimum of <b>{stake}</b>. '
+         f'A session goes broke at the first balance below <b>{stake}</b>, even at the start '
          f'or after the final round. Exact cents are retained. The bet never shrinks. Additional wagers '
-         f'for splits and doubles must be fully funded. If unavailable, the hand follows the hit or stand rule.</div>')
+         f'for splits and doubles each require another {stake} of uncommitted cash. If unavailable, '
+         f'the hand follows the hit or stand rule. Cards are drawn without replacement until the next '
+         f'shuffle, before a round with fewer than 78 cards left.</div>')
     st.write("Only complete rounds count. Timing is measured at settlement, using the same pace for each round. "
              "The 95% Wilson interval measures Monte Carlo sampling uncertainty under these rules. "
              "It does not account for changes in rules or player behavior.")
@@ -375,6 +395,7 @@ with st.expander("Export run data"):
             stream = BytesIO()
             write_excel(p, r, stream)
             state.book = stream.getvalue()
+            state.book_paths = paths
     if "book" in state:
         st.download_button("Download Excel workbook", state.book, f"blackjack_{p.seed}.xlsx",
                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")

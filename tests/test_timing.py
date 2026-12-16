@@ -42,7 +42,7 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(session_frame(p, r).first_stop_minutes[0], 3)
         np.testing.assert_array_equal(stop_timeline(p, r).new_stops, [0, 0, 0, 0, 1, 0])
 
-    def test_flat_bet_not_table_minimum_and_no_resizing(self):
+    def test_user_minimum_governs_stop_and_no_resizing(self):
         p = SimParams(75, 150, .75, 1, 6, 0)
         r = self.deal(p, NATURAL + LOSS*3)
         self.assertEqual(r.ending_bankroll[0], 37.50)
@@ -148,3 +148,49 @@ class TimingTests(unittest.TestCase):
         self.assertTrue(book["Engine_Stats"].Value.iloc[1:17].isna().all())
         self.assertEqual(book["TTL_Distribution"]["count"].iloc[0], 4)
         self.assertEqual(book["Sessions"].ending_cash.sum(), 75)
+
+    def test_two_units_split_or_double_and_one_unit_neither(self):
+        # Eight-eight vs 6: after splitting, each 11 would double if funded.
+        split_deal = [8, 6, 8, 10, 3, 3, 10, 10, 10]
+        for cash, splits, doubles in [(250, 0, 0), (499.99, 0, 0), (500, 1, 0),
+                                      (749.99, 1, 0), (750, 1, 1), (1000, 1, 2)]:
+            p = SimParams(250, cash, .75, 1, 1, 42)
+            r = self.deal(p, split_deal)
+            self.assertEqual((r.splits_total, r.das_total), (splits, doubles))
+            self.assertEqual(r.doubles_total, doubles)
+            self.assertEqual(r.max_exposure_units, 1 + splits + doubles)
+            self.assertLessEqual(r.max_exposure_units * p.bet, cash)
+        # Double on 11, draw a 2, lose to dealer 17. Both units lost at once.
+        p = SimParams(250, 500, .75, 1, 3, 42)
+        r = self.deal(p, [5, 10, 6, 7, 2])
+        self.assertEqual(r.doubles_total, 1)
+        self.assertEqual(r.ttl_hands[0], 1)
+        self.assertEqual(r.ending_bankroll[0], 0)
+        r = self.deal(p, LOSS + LOSS)
+        np.testing.assert_array_equal(r.sample_paths[0], [500, 250, 0, 0])
+        self.assertEqual(r.ttl_hands[0], 2)
+
+    def test_changing_dollar_scale_keeps_each_path_in_units(self):
+        def run(unit):
+            return simulate(SimParams(unit, 5*unit, .75, 1000, 320, 20260424, n_trajectories=1000))
+        small, control = run(10), run(25)
+        np.testing.assert_array_equal(small.sample_paths / 10, control.sample_paths / 25)
+        np.testing.assert_array_equal(small.ruined, control.ruined)
+        np.testing.assert_array_equal(small.ttl_hands, control.ttl_hands)
+        self.assertTrue((small.ending_bankroll[small.ruined] < 10).all())
+
+    def test_shoe_depletion_and_cut_card(self):
+        from bankroll_sim import Shoe
+        shoe = Shoe(np.random.default_rng(2026))
+        self.assertEqual(len(shoe.cards), 312)
+        self.assertEqual(shoe.cards.count(10), 96)
+        for rank in range(1, 10):
+            self.assertEqual(shoe.cards.count(rank), 24)
+        for _ in range(234):
+            shoe.draw()
+        shoe.ensure_cards()
+        self.assertEqual(len(shoe.cards), 78)
+        shoe.draw()
+        self.assertEqual(len(shoe.cards), 77)
+        shoe.ensure_cards()
+        self.assertEqual(len(shoe.cards), 312)

@@ -8,10 +8,12 @@ that remains. Results include everyone, even if they stop before the first round
 
 ## Using the dashboard
 
-Set starting cash, flat bet, session length, minutes per round and number of
+Set starting cash, table minimum, session length, minutes per round and number of
 sessions. Run the simulation to replace the current results. A changed input
 does not recalculate the report or its downloads until you run again.
-The seed and number of displayed sample paths are optional settings.
+Use the visible sidebar slider to change displayed sample paths without
+rerunning the simulation. It starts at 200 paths or the number of sessions
+if smaller. Summary statistics always include all sessions.
 
 - **Survival** shows end-of-session outcomes and the timing of first stops.
   Select an interval or drill down by round. The CSV also includes zero-event rounds.
@@ -29,13 +31,14 @@ The seed and number of displayed sample paths are optional settings.
 
 ## What counts as gone broke?
 
-A session goes broke at the first balance **strictly below its configured flat
-bet**. The threshold can exceed the $25 table minimum. The player can play with
+A session goes broke at the first balance **strictly below the user-set table
+minimum**. The minimum is the fixed opening wager and defaults to $25.
+Splits and doubles each require one more uncommitted wager. The player can play with
 exactly one full bet. Zero and any positive balance below the bet count the same.
 Money is retained and no smaller all-in wager is made. All settlements use
 integer cents. Even-cent wagers make the 3:2 payout exact to one cent.
 
-For example, a $75 start and $37.50 bet produce $131.25 after a natural.
+For example, a $75 start and $37.50 table minimum produce $131.25 after a natural.
 Three full losses leave $18.75. This is one stop after round four. No fifth
 wager is placed. At 45 seconds per round the stop is recorded at three minutes.
 
@@ -75,6 +78,6 @@ python -m streamlit run app.py
 
 For the terminal and a local workbook, run `python bankroll_sim.py`.
 The public dashboard limits requests to 5,000,000 possible rounds, 48 hours
-and 100 plotted paths. The CLI is available for larger runs. For reproducibility
+and 1,000 plotted paths. The CLI is available for larger runs. For reproducibility
 record the seed, parameters, code revision and installed NumPy version.
 The old fixed-outcome VBA model remains retired.
