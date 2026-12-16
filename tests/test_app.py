@@ -1,11 +1,27 @@
 """Exercise a complete Streamlit session with the card engine."""
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from streamlit.testing.v1 import AppTest
 
 
 class DashboardTests(unittest.TestCase):
+    def test_saved_pre_upgrade_settings_recover(self):
+        from bankroll_sim import SimParams, simulate
+        old = SimParams(10, 50, .75, 100, 20, 42, n_trajectories=50, session_hours=.25)
+        before = simulate(old)
+        path = Path(__file__).resolve().parents[1] / "app.py"
+        app = AppTest.from_file(str(path), default_timeout=90)
+        app.session_state["completed"] = (SimpleNamespace(**vars(old)), before)
+        app.run()
+        self.assertFalse(app.exception)
+        params, result = app.session_state["completed"]
+        self.assertEqual(params.table_minimum, 10)
+        self.assertEqual(len(result.sample_paths), 100)
+        self.assertTrue((result.sample_paths[:50] == before.sample_paths).all())
+        self.assertTrue((result.ending_bankroll == before.ending_bankroll).all())
+
     def test_render_validation_timing_and_exports(self):
         path = Path(__file__).resolve().parents[1] / "app.py"
         app = AppTest.from_file(str(path), default_timeout=90).run()
