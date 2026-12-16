@@ -6,7 +6,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-from bankroll_sim import (SimParams, check_results, complete_rounds, session_frame,
+from bankroll_sim import (SimParams, check_results, complete_rounds, excel_path_count, session_frame,
                           simulate, stop_timeline, wilson_interval, write_excel)
 
 
@@ -71,6 +71,7 @@ class TimingTests(unittest.TestCase):
         for tab in ("Stop_Timeline", "Stops_by_Round"):
             self.assertEqual(book[tab].new_stops.sum(), 3)
             self.assertEqual(book[tab].new_share_all.sum(), .75)
+        np.testing.assert_array_equal(book["TTL_Distribution"]["count"], [0, 1, 1, 0, 1])
         self.assertEqual(book["Sessions"].gone_broke.sum(), 3)
         self.assertEqual(book["Sessions"].net.sum(), 25)
 
@@ -130,3 +131,20 @@ class TimingTests(unittest.TestCase):
                     for row in t.iloc[::12].itertuples():
                         expected = np.sum(r.ruined & (r.ttl_hands*.54 <= row.through_minute + 1e-10))
                         self.assertEqual(row.stopped_to_date, expected)
+
+    def test_workbook_limits_only_optional_sample_paths(self):
+        p = SimParams(25, 18.75, 1, 100, 2500, 42, n_trajectories=100)
+        r = simulate(p)
+        self.assertEqual(excel_path_count(r), 99)
+        self.assertEqual(len(session_frame(p, r)), 100)
+        self.assertEqual(stop_timeline(p, r).new_stops.sum(), 100)
+
+    def test_no_play_has_no_empirical_rates(self):
+        p = SimParams(25, 18.75, .75, 4, 5, 42)
+        r = simulate(p)
+        stream = io.BytesIO()
+        write_excel(p, r, stream)
+        book = pd.read_excel(stream, sheet_name=None)
+        self.assertTrue(book["Engine_Stats"].Value.iloc[1:17].isna().all())
+        self.assertEqual(book["TTL_Distribution"]["count"].iloc[0], 4)
+        self.assertEqual(book["Sessions"].ending_cash.sum(), 75)

@@ -766,12 +766,17 @@ def print_terminal_report(params: SimParams, result: SimResult) -> None:
         print(f"  mean ending bankroll among survivors: ${float(np.mean(survivors)):,.2f}")
 
 
+def excel_path_count(result: SimResult) -> int:
+    return min(len(result.sample_paths), 250_000 // result.sample_paths.shape[1])
+
+
 def write_excel(params: SimParams, result: SimResult, path: str | BinaryIO) -> None:
     ttl_hands = result.ttl_hands
     ttl_minutes = ttl_hands * params.minutes_per_hand
     ttl_hours = ttl_minutes / 60.0
     hands_per_hour = 60.0 / params.minutes_per_hand
 
+    export_count = excel_path_count(result)
     inputs_df = pd.DataFrame(
         [
             ("Bet per hand ($)", params.bet),
@@ -785,6 +790,8 @@ def write_excel(params: SimParams, result: SimResult, path: str | BinaryIO) -> N
             ("Max hands per simulation", params.max_hands),
             ("Random seed", params.seed),
             ("Rule set", RULE_SET),
+            ("Timing", "First stop only. Start separate, then (start, end]. Shares use all sessions."),
+            ("Sample paths exported", export_count),
             ("Generated (UTC)", _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")),
         ],
         columns=["Parameter", "Value"],
@@ -795,7 +802,7 @@ def write_excel(params: SimParams, result: SimResult, path: str | BinaryIO) -> N
             ("Rounds played", result.hands_played_total),
             ("E[X] (units)", result.ev_units),
             ("SD[X] (units)", result.sd_units),
-            ("Observed loss / base bet (sample estimate)", -result.ev_units),
+            ("Observed net / base bet (sample estimate)", result.ev_units),
             ("Average exposure (units)", result.avg_exposure_units),
             ("Max exposure (units)", result.max_exposure_units),
             ("Rounds with split", result.split_rate),
@@ -821,7 +828,7 @@ def write_excel(params: SimParams, result: SimResult, path: str | BinaryIO) -> N
 
     if not result.hands_played_total:
         # No denominator exists. Totals remain zero, rates and averages are undefined.
-        engine_df.loc[1:15, "Value"] = np.nan
+        engine_df.loc[1:16, "Value"] = np.nan
 
     def stats_block(arr: np.ndarray) -> dict:
         return {
@@ -869,18 +876,18 @@ def write_excel(params: SimParams, result: SimResult, path: str | BinaryIO) -> N
         ruined_by = float(np.mean(result.ruined & (ttl_hands <= hand_target)))
         summary_rows.append((f"P(ruin) by {hours}h", ruined_by))
 
-    max_minutes = params.max_hands * params.minutes_per_hand
-    n_bins = 60
-    bin_edges = np.linspace(0, max(max_minutes, params.minutes_per_hand), n_bins + 1)
-    counts, _ = np.histogram(ttl_minutes[result.ruined], bins=bin_edges)
-    ttl_dist_df = pd.DataFrame(
-        {
-            "bin_low_minutes": bin_edges[:-1],
-            "bin_high_minutes": bin_edges[1:],
-            "count": counts,
-            "probability": counts / params.sims,
-        }
-    )
+    # Keep the historical histogram tab with the same right-inclusive convention
+    # as the dashboard. Use whole-round edges, never rounded floating bins.
+    by_round = stop_timeline(params, result)
+    edges = np.unique(np.arange(61, dtype=np.int64) * params.max_hands // 60)
+    ends = by_round.through_minute.to_numpy()[edges]
+    counts = np.diff(by_round.stopped_to_date.to_numpy()[edges], prepend=0)
+    ttl_dist_df = pd.DataFrame({
+        "bin_low_minutes": np.insert(ends[:-1], 0, 0.),
+        "bin_high_minutes": ends,
+        "count": counts,
+        "probability": counts / params.sims,
+    })
 
     survival_df = pd.DataFrame(
         {
@@ -891,7 +898,8 @@ def write_excel(params: SimParams, result: SimResult, path: str | BinaryIO) -> N
     )
 
     trajectory_columns = {"hand_index": np.arange(result.sample_paths.shape[1])}
-    for i in range(result.sample_paths.shape[0]):
+    # openpyxl stores cells in memory. Bound only the optional path columns.
+    for i in range(export_count):
         trajectory_columns[f"sim_{i + 1}"] = result.sample_paths[i]
     trajectories_df = pd.DataFrame(trajectory_columns)
 
@@ -911,7 +919,7 @@ def write_excel(params: SimParams, result: SimResult, path: str | BinaryIO) -> N
         session_frame(params, result).to_excel(writer, sheet_name="Sessions", index=False)
         stop_timeline(params, result, time_bucket(params)).to_excel(
             writer, sheet_name="Stop_Timeline", index=False)
-        stop_timeline(params, result).to_excel(writer, sheet_name="Stops_by_Round", index=False)
+        by_round.to_excel(writer, sheet_name="Stops_by_Round", index=False)
         for sheet in writer.sheets.values():
             sheet.freeze_panes = "B2"
             sheet.auto_filter.ref = sheet.dimensions
@@ -920,7 +928,7 @@ def write_excel(params: SimParams, result: SimResult, path: str | BinaryIO) -> N
                 if sheet.title in {"Inputs", "Summary", "Engine_Stats"}:
                     width = 50 if cell.column == 1 else (90 if sheet.title == "Inputs" else 24)
                 sheet.column_dimensions[cell.column_letter].width = width
-                if "share_all" in str(cell.value) or str(cell.value).startswith("P("):
+                if "share_all" in str(cell.value) or str(cell.value).startswith("P(") or cell.value == "probability":
                     for row in sheet.iter_rows(min_row=2, min_col=cell.column, max_col=cell.column):
                         row[0].number_format = "0.00%"
 

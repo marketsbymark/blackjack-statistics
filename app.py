@@ -1,4 +1,5 @@
 """Streamlit interface for the card-level simulator. Only completed runs feed the report."""
+from inspect import signature
 from io import BytesIO
 from pathlib import Path
 
@@ -7,7 +8,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from bankroll_sim import (
-    SimParams, TABLE_MINIMUM, complete_rounds, session_frame, simulate,
+    SimParams, TABLE_MINIMUM, complete_rounds, excel_path_count, session_frame, simulate,
     stop_timeline, time_bucket, wilson_interval, write_excel,
 )
 
@@ -16,6 +17,15 @@ st.set_page_config(page_title="Blackjack bankroll simulator", page_icon="♠️"
 MINT, CORAL, GOLD, GRAY = "#68dfbe", "#ffa487", "#dfc48e", "#98b1b3"
 MAX_ROUNDS = 5_000_000
 DEFAULT = SimParams(25., 500., .75, 1000, 320, 20260424, n_trajectories=50, session_hours=4.)
+
+
+def stretch(widget):
+    # Keep compatibility with installations predating the Streamlit width API.
+    return {"width": "stretch"} if "width" in signature(widget).parameters else {"use_container_width": True}
+
+
+def share_text(count, total):
+    return format(count / total, ".2%" if total > 1000 else ".1%")
 
 
 def html(markup):
@@ -76,7 +86,7 @@ def plot(fig, height=285):
                       hoverlabel=dict(bgcolor="#183336", font_color="#ffffff"), dragmode=False)
     fig.update_xaxes(showgrid=False, zeroline=False, automargin=True, fixedrange=True, nticks=7)
     fig.update_yaxes(gridcolor="#283a3d", zeroline=False, automargin=True, fixedrange=True, nticks=6)
-    st.plotly_chart(fig, theme=None, use_container_width=True,
+    st.plotly_chart(fig, theme=None, **stretch(st.plotly_chart),
                     config={"displayModeBar": False, "scrollZoom": False})
 
 
@@ -105,9 +115,9 @@ with st.sidebar:
     pending = SimParams(round(bet, 10), round(bankroll, 10), pace, sims, rounds, seed,
                         n_trajectories=paths, session_hours=hours)
     html(f'<div class="bj note">{rounds:,} rounds per session &nbsp;·&nbsp; {60/pace:,.1f} per hour</div>')
-    run = st.button("Run simulation", key="run", type="primary", use_container_width=True)
+    run = st.button("Run simulation", key="run", type="primary", **stretch(st.button))
     if bankroll < bet:
-        st.info("The full bet is unavailable. All sessions start broke with their cash intact.")
+        st.info("With these settings, all sessions start broke and retain their cash.")
     html('<div class="bj note">Six decks · Blackjack pays 3:2<br>Dealer hits soft 17 · Double after split'
          '<br>$25 table minimum · No surrender</div>')
 
@@ -158,14 +168,14 @@ period = f"{p.session_hours:g} hour" + ("" if p.session_hours == 1 else "s")
 
 html(f"""<div class="bj hero"><div class="copy"><div class="kicker">Monte Carlo simulator</div>
 <h1>Blackjack bankroll</h1><div class="run">{n:,} sessions <b>·</b> {amount} start <b>·</b>
-{stake} flat bet <b>·</b> {period} <b>·</b> {p.max_hands:,} rounds</div></div>
+{stake} flat bet <b>·</b> {period} <b>·</b> {p.max_hands:,} rounds max</div></div>
 <div class="cards" aria-hidden="true"><div class="card">A<i>♠</i><strong>♠</strong></div>
 <div class="card red">K<i>♦</i><strong>♦</strong></div></div></div>""")
 
 net_color = "gain" if net > 0 else "loss" if net < 0 else ""
 cards([
-    ("Gone broke", f"{share:.1%}", f"{broke:,} of {n:,} sessions", "loss"),
-    ("Finished ahead", f"{ahead/n:.1%}", f"{ahead:,} of {n:,} sessions", "gain"),
+    ("Gone broke", share_text(broke, n), f"{broke:,} of {n:,} sessions", "loss"),
+    ("Finished ahead", share_text(ahead, n), f"{ahead:,} of {n:,} sessions", "gain"),
     ("Mean ending balance", money(mean_cash),
      f'<span class="{net_color}">{money(net, True)}</span> vs. start', ""),
     ("Median ending balance", money(median_cash), "All sessions included", ""),
@@ -180,8 +190,7 @@ with overview:
         elapsed = np.round(r.survival_hands * p.minutes_per_hand, 8)
         # Extend the final step across unused time, never past the requested end.
         xs = np.append(elapsed, horizon) if elapsed[-1] < horizon else elapsed
-        fractions = np.resize(r.survival_prob, len(xs))
-        fractions[-1] = r.survival_prob[-1]
+        fractions = np.pad(r.survival_prob, (0, len(xs)-len(elapsed)), mode="edge")
         counts = np.rint(fractions*n).astype(int)
         labels = np.column_stack(([clock(x) for x in xs], counts, n-counts,
                                   np.minimum(np.arange(len(xs)), p.max_hands)))
@@ -189,16 +198,16 @@ with overview:
             x=xs, y=fractions, mode="lines", line=dict(color=MINT, width=2.8, shape="hv", simplify=False),
             fill="tozeroy", fillcolor="rgba(104,223,190,0.105)", customdata=labels,
             hovertemplate="<b>%{customdata[0]} elapsed · round %{customdata[3]}</b><br>"
-                          "%{customdata[1]} still funded (%{y:.1%})<br>%{customdata[2]} gone broke<extra></extra>",
+                          "%{customdata[1]} still funded (%{y:.2%})<br>%{customdata[2]} gone broke<extra></extra>",
         ))
         ticks = np.linspace(0, horizon, 5)
         fig.update_xaxes(range=[0, horizon], tickmode="array", tickvals=ticks, ticktext=[clock(v) for v in ticks])
         fig.update_yaxes(range=[0, 1.05], tickformat=".0%", dtick=.2)
         fig.add_annotation(x=horizon, y=funded/n, xanchor="right", xshift=-4,
-                           yshift=21 if funded/n < .8 else -21, text=f"<b>{funded/n:.1%}</b>",
+                           yshift=21 if funded/n < .8 else -21, text=f"<b>{share_text(funded, n)}</b>",
                            bgcolor="#17443e", borderpad=5, font=dict(color=MINT, size=14), showarrow=False)
         plot(fig, 264)
-        ci = (f"95% simulation interval for the share gone broke: {lo:.1%}–{hi:.1%}."
+        ci = (f"95% confidence interval for going broke: {lo:.2%}–{hi:.2%}."
               if r.hands_played_total else "Starting cash was below the flat bet. No cards were dealt.")
         html(f'<div class="bj note">Elapsed time in hours and minutes. {ci}</div>')
     with right:
@@ -207,7 +216,7 @@ with overview:
         bars = "".join(f'<div style="width:{v/n*100}%;background:{c}"></div>' for _, v, c in groups)
         lines = "".join(
             f'<div class="row"><span class="kind"><span class="dot" style="background:{c}"></span>'
-            f'{name}</span><span>{v:,}</span><span class="share">{v/n:.1%}</span></div>'
+            f'{name}</span><span>{v:,}</span><span class="share">{share_text(v, n)}</span></div>'
             for name, v, c in groups
         )
         html(f'<div class="bj outcomes"><div class="section">Session outcomes</div>'
@@ -220,8 +229,8 @@ with overview:
           f"All percentages use {n:,} sessions, including those that never went broke.")
     if broke:
         auto = time_bucket(p)
-        options = list(dict.fromkeys([auto, 15, 30, 60, 0]))
-        selected = st.radio("Breakdown interval", options, horizontal=True,
+        options = sorted({auto, 15, 30, 60}) + [0]
+        selected = st.radio("Breakdown interval", options, index=options.index(auto), horizontal=True,
                             format_func=lambda v: f"{v} min" if v else "By round",
                             label_visibility="collapsed", key=f"interval_{auto}")
         timeline = stop_timeline(p, r, selected or None)
@@ -229,6 +238,7 @@ with overview:
         if not r.hands_played_total:
             display = timeline.iloc[:1]
         most = display.loc[display.new_stops.idxmax()]
+
         def elapsed_label(row):
             if row.through_round == 0 and row.through_minute == 0:
                 return "At start"
@@ -239,9 +249,11 @@ with overview:
 
         if r.hands_played_total:
             best = next(row for row in display.itertuples() if row.Index == most.name)
+            tied = int((display.new_stops == most.new_stops).sum()) > 1
             html(f'<div class="bj note">Median time among the {broke:,} that went broke: '
                  f'<b class="gold">{median_stop}</b>. Peak first stops: <b class="loss">{int(most.new_stops):,}'
-                 f' ({most.new_share_all:.2%})</b> at {elapsed_label(best)}.</div>')
+                 f' ({most.new_share_all:.2%})</b> at {elapsed_label(best)}'
+                 f'{" (first of tied intervals)" if tied else ""}.</div>')
         # Each CSV contains every row. For large ledgers render an interactive grid.
         if len(display) > 120:
             grid = display.copy()
@@ -251,9 +263,10 @@ with overview:
             st.dataframe(grid.rename(columns={"new_stops": "Newly broke", "stopped_to_date": "Total broke",
                                                "still_funded": "Still funded"})[
                 ["Elapsed", "Newly broke", "New %", "Total broke", "Cumulative %", "Still funded"]],
-                hide_index=True, use_container_width=True)
+                hide_index=True, **stretch(st.dataframe))
         else:
-            rows = [(elapsed_label(x), f"{x.new_stops:,}", f"{x.new_share_all:.2%}",
+            rows = [(elapsed_label(x), f"{x.new_stops:,}",
+                     f'<div class="bar" style="--fill:{x.new_stops/most.new_stops:.3%}">{x.new_share_all:.2%}</div>',
                      f"{x.stopped_to_date:,}", f"{x.stopped_share_all:.2%}", f"{x.still_funded:,}")
                     for x in display.itertuples()]
             table(["Elapsed time", "Newly broke", "% of all", "Total broke", "Cumulative %", "Still funded"],
@@ -265,6 +278,8 @@ with overview:
                            f"blackjack_timing_{p.seed}.csv", "text/csv")
     else:
         st.info(f"0 of {n:,} sessions went broke (0.0%). No first-stop times were observed.")
+        st.download_button("Download timing CSV", stop_timeline(p, r).to_csv(index=False).encode(),
+                           f"blackjack_timing_{p.seed}.csv", "text/csv")
 
 with outcomes:
     q10, q25, q75, q90 = np.percentile(cash, [10, 25, 75, 90])
@@ -353,7 +368,8 @@ with st.expander("Rules and calculation notes"):
 with st.expander("Export run data"):
     st.download_button("Download sessions CSV", session_frame(p, r).to_csv(index=False).encode(),
                        f"blackjack_sessions_{p.seed}.csv", "text/csv")
-    st.caption("The workbook includes assumptions, results, each session, first stops by round and sample paths.")
+    st.caption(f"The workbook includes assumptions, results, every session, first stops by round "
+               f"and {excel_path_count(r)} sample paths.")
     if st.button("Prepare Excel workbook", key="prepare"):
         with st.spinner("Writing the workbook…"):
             stream = BytesIO()
