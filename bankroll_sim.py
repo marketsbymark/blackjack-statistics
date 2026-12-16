@@ -25,7 +25,7 @@ DECKS = 6
 RESHUFFLE_AT_CARDS = 78
 MAX_SPLIT_HANDS = 4
 MAX_ROUND_NET_UNITS = MAX_SPLIT_HANDS * 2.0
-TABLE_MINIMUM = 25.0
+DEFAULT_TABLE_MINIMUM = 25.0
 
 
 def complete_rounds(hours: float, minutes_per_round: float) -> int:
@@ -61,6 +61,11 @@ class SimParams:
     session_hours: float | None = None
 
     @property
+    def table_minimum(self) -> float:
+        """One table unit opens every round. Keep the bet field for existing callers."""
+        return self.bet
+
+    @property
     def horizon_minutes(self) -> Decimal:
         if self.session_hours is not None:
             return Decimal(str(self.session_hours)) * 60
@@ -84,8 +89,8 @@ class SimParams:
             value = getattr(self, name)
             if not math.isfinite(value):
                 raise ValueError(f"{name} must be finite")
-        if self.bet < TABLE_MINIMUM:
-            raise ValueError(f"bet must be at least the ${TABLE_MINIMUM:.0f} table minimum")
+        if self.table_minimum <= 0:
+            raise ValueError("Table minimum must be positive.")
         if self.bankroll < 0 or self.minutes_per_hand <= 0:
             raise ValueError("bankroll must be nonnegative and minutes_per_hand positive")
         for name in ("bet", "bankroll"):
@@ -93,7 +98,7 @@ class SimParams:
             if cents != cents.to_integral_value():
                 raise ValueError(f"{name} must be in whole cents")
             if name == "bet" and int(cents) % 2:
-                raise ValueError("bet must be a multiple of $0.02 for exact 3:2 payouts")
+                raise ValueError("Table minimum must use even cents ($0.02 increments) for exact 3:2 payouts.")
         for name in ("sims", "max_hands", "sims_per_batch", "n_trajectories", "seed"):
             value = getattr(self, name)
             minimum = 1 if name in ("sims", "max_hands", "sims_per_batch") else 0
@@ -460,7 +465,7 @@ def simulate(params: SimParams) -> SimResult:
 
     for sim_idx in range(params.sims):
         shoe = Shoe(rng)
-        # Integer cents keep the $25 boundary exact; never round a balance up
+        # Integer cents keep the chosen minimum exact. Never round a balance up
         # to make it eligible and never reduce the flat bet to the balance.
         bankroll_cents = start_cents
         bankroll = bankroll_cents / 100.0
@@ -653,7 +658,7 @@ def collect_inputs() -> SimParams:
     print(" Blackjack Bankroll Monte Carlo")
     print(f" Rules: {RULE_SET}")
     print("=" * 60)
-    bet = prompt_float("Dollars per hand", 25)
+    bet = prompt_float("Table minimum and opening bet ($)", DEFAULT_TABLE_MINIMUM)
     bankroll = prompt_float("Starting bankroll ($)", 500)
     minutes_per_hand = prompt_float("Minutes per hand", 0.5)
     session_hours = prompt_float("Session length (hours)", 4.0)
@@ -702,7 +707,7 @@ def print_terminal_report(params: SimParams, result: SimResult) -> None:
     print("-" * 60)
     print(" Inputs")
     print("-" * 60)
-    print(f"  Bet per hand        : ${params.bet:,.2f}")
+    print(f"  Table minimum / bet : ${params.bet:,.2f}")
     print(f"  Starting bankroll   : ${params.bankroll:,.2f}")
     print(f"  Minutes per hand    : {params.minutes_per_hand}")
     print(f"  Simulations         : {params.sims:,}")
@@ -758,7 +763,7 @@ def print_terminal_report(params: SimParams, result: SimResult) -> None:
             f"P(ruin) = {ruined_by * 100:5.2f}%"
         )
     print(f"  overall ruin rate (<= {params.max_hands:,} hands): {ruin_rate * 100:.2f}%")
-    print(f"  Stop threshold      : ${params.bet:,.2f}; table minimum ${TABLE_MINIMUM:.0f}")
+    print(f"  Stop threshold      : below the ${params.table_minimum:,.2f} table minimum")
     print(f"  mean ending bankroll, all players: ${float(result.ending_bankroll.mean()):,.2f}")
 
     survivors = result.ending_bankroll[~result.ruined]
@@ -779,9 +784,9 @@ def write_excel(params: SimParams, result: SimResult, path: str | BinaryIO) -> N
     export_count = excel_path_count(result)
     inputs_df = pd.DataFrame(
         [
-            ("Bet per hand ($)", params.bet),
-            ("Table minimum ($)", TABLE_MINIMUM),
-            ("Gone broke", "Below the full bet, including zero. Keep any remaining cash."),
+            ("Opening bet per round ($)", params.bet),
+            ("Table minimum ($)", params.table_minimum),
+            ("Gone broke", "Below the table minimum, including zero. Keep all remaining cash."),
             ("Starting bankroll ($)", params.bankroll),
             ("Minutes per hand", params.minutes_per_hand),
             ("Hands per hour", hands_per_hour),
@@ -893,7 +898,7 @@ def write_excel(params: SimParams, result: SimResult, path: str | BinaryIO) -> N
         {
             "hand_index": result.survival_hands,
             "minutes": result.survival_hands * params.minutes_per_hand,
-            "P(bankroll >= bet)": result.survival_prob,
+            "P(bankroll >= table minimum)": result.survival_prob,
         }
     )
 
@@ -904,7 +909,7 @@ def write_excel(params: SimParams, result: SimResult, path: str | BinaryIO) -> N
     trajectories_df = pd.DataFrame(trajectory_columns)
 
     summary_rows_extra = [
-        ("Gone broke (count below the full flat bet)", int(result.ruined.sum())),
+        ("Gone broke (count below the table minimum)", int(result.ruined.sum())),
         ("Median minutes to first stop (broke sessions only)",
          float(np.median(ttl_minutes[result.ruined])) if result.ruined.any() else None),
     ]
@@ -943,7 +948,8 @@ def session_frame(params: SimParams, result: SimResult) -> pd.DataFrame:
         "first_stop_round": pd.array(np.where(result.ruined, result.ttl_hands, np.nan), dtype="Int64"),
         "first_stop_minutes": np.where(result.ruined, np.round(result.ttl_hands * params.minutes_per_hand, 8), np.nan),
         "starting_cash": params.bankroll,
-        "flat_bet": params.bet,
+        "opening_bet": params.bet,
+        "table_minimum": params.table_minimum,
         "ending_cash": result.ending_bankroll,
         "net": (result.ending_bankroll - params.bankroll).round(2),
         "seed": params.seed,
