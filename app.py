@@ -133,8 +133,27 @@ def validate_run(p):
 
 
 state = st.session_state
+
+
+def restore_session():
+    """A Streamlit hot reload can keep the prior module's parameter class alive."""
+    previous, result = state.completed
+    # Rebind public values to the currently loaded model. A cached instance
+    # from a previous build may not have the new table_minimum property.
+    params = SimParams(**vars(previous))
+    if params.n_trajectories != MAX_PATHS:
+        params = replace(params, n_trajectories=MAX_PATHS)
+        validate_run(params)
+        with st.spinner("Restoring sample paths from the saved seed…"):
+            result = example(params) if params == DEFAULT else simulate(params)
+        state.pop("book", None)
+    state.completed = (params, result)
+
+
 error = None
 try:
+    if "completed" in state:
+        restore_session()
     validate_run(pending)
     if run or "completed" not in state:
         with st.spinner("Dealing cards and checking balances…"):

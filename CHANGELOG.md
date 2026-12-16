@@ -17,7 +17,8 @@ many sessions went broke, when they stopped and how much cash remained.
   it occurred. It also reconciles net settlements to the change in total cash.
   A negative result now displays as a loss.
 - Changes to simulation settings take effect only after a successful run.
-  The sample path slider updates the chart immediately.
+  The sample path slider updates the chart immediately. Tabs opened on the
+  earlier release recover the saved run using its original settings and seed.
 
 ### One table minimum
 
@@ -90,7 +91,8 @@ play again. A double down or a split commits another $250, putting the
 full $500 at risk. Losing the double or both split hands ends the session
 in round one.
 
-**43 of 1,000 sessions (4.3%)** went broke in the first round. Another
+**43 of 1,000 sessions (4.3%)** went broke in the first round after 35
+lost doubles and eight rounds where both split hands lost. Another
 217 (21.7%) went broke in round two, bringing the cumulative total to
 **260 of 1,000 (26.0%)** after 90 seconds. The median stop among the
 948 sessions that went broke was round six.
